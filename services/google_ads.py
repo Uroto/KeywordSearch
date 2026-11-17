@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import random
 import re
+import time
 from datetime import date
 from typing import Protocol
 
@@ -15,6 +18,71 @@ class KeywordProvider(Protocol):
 
 class GoogleAdsAccessError(RuntimeError):
     """An API access-level error with an actionable message for the UI."""
+
+
+class GoogleAdsTemporaryError(RuntimeError):
+    """A transient Google Ads API failure after all automatic retries."""
+
+
+LOGGER = logging.getLogger(__name__)
+_RETRYABLE_STATUS_CODES = {
+    "ABORTED",
+    "DEADLINE_EXCEEDED",
+    "INTERNAL",
+    "UNAVAILABLE",
+    "UNKNOWN",
+}
+_MAX_ATTEMPTS = 4
+
+
+def _request_id(error: Exception) -> str | None:
+    """Extract a supportable request ID without exposing OAuth credentials."""
+    value = getattr(error, "request_id", None)
+    if value:
+        return str(value)
+    match = re.search(r"request_id:\s*[\"']?([^\s\"',}]+)", str(error))
+    return match.group(1) if match else None
+
+
+def _is_retryable(error: Exception) -> bool:
+    """Return true only for transient gRPC/server failures documented by Google."""
+    code = getattr(error, "code", None)
+    if callable(code):
+        try:
+            code = code()
+        except Exception:  # Some wrapped exceptions don't expose a gRPC status.
+            code = None
+    name = getattr(code, "name", str(code)).upper()
+    if name.rsplit(".", maxsplit=1)[-1] in _RETRYABLE_STATUS_CODES:
+        return True
+    # GoogleAdsException can wrap the HTTP/gRPC status only in its text.
+    return bool(re.search(r"\b(500|502|503|504)\b", str(error)))
+
+
+def _call_with_retry(call, operation: str):
+    """Retry a transient API error with exponential backoff and jitter."""
+    last_error: Exception | None = None
+    for attempt in range(_MAX_ATTEMPTS):
+        try:
+            return call()
+        except Exception as error:
+            last_error = error
+            if not _is_retryable(error):
+                raise
+            request_id = _request_id(error)
+            if attempt == _MAX_ATTEMPTS - 1:
+                support_hint = f"（リクエスト ID: {request_id}）" if request_id else ""
+                raise GoogleAdsTemporaryError(
+                    f"Google Ads API の一時的な障害により {operation} に失敗しました。"
+                    f"少し待って再試行してください{support_hint}"
+                ) from error
+            delay = (2 ** attempt) + random.uniform(0, 0.5)
+            LOGGER.warning(
+                "Transient Google Ads API error during %s (attempt %d/%d, request_id=%s); retrying in %.2fs",
+                operation, attempt + 1, _MAX_ATTEMPTS, request_id or "unknown", delay,
+            )
+            time.sleep(delay)
+    raise AssertionError("unreachable") from last_error
 
 
 def _month_name(month_number: int) -> str:
@@ -87,8 +155,7 @@ class GoogleAdsKeywordProvider:
             "developer_token_not_approved" in normalized
             and "explorer access" in normalized
         ):
-            request_id_match = re.search(r"request_id:\s*[\"']?([^\s\"',}]+)", details)
-            request_id = request_id_match.group(1) if request_id_match else None
+            request_id = _request_id(error)
             support_detail = f"（リクエスト ID: {request_id}）" if request_id else ""
             raise GoogleAdsAccessError(
                 "Google Cloud プロジェクトの API アクセスが Explorer のため、"
@@ -108,7 +175,10 @@ class GoogleAdsKeywordProvider:
         request.language = f"languageConstants/{self.settings.language_id}"
         request.keyword_plan_network = self.client.enums.KeywordPlanNetworkEnum.GOOGLE_SEARCH_AND_PARTNERS
         try:
-            response = service.generate_keyword_historical_metrics(request=request)
+            response = _call_with_retry(
+                lambda: service.generate_keyword_historical_metrics(request=request),
+                "検索指標の取得",
+            )
         except Exception as error:
             self._raise_translated_error(error)
         results = []
@@ -140,7 +210,10 @@ class GoogleAdsKeywordProvider:
         else:
             request.keyword_seed.keywords.append(seed)
         try:
-            response = service.generate_keyword_ideas(request=request)
+            response = _call_with_retry(
+                lambda: service.generate_keyword_ideas(request=request),
+                "関連キーワードの取得",
+            )
         except Exception as error:
             self._raise_translated_error(error)
         return list(dict.fromkeys(item.text for item in response))

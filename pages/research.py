@@ -26,7 +26,19 @@ def _filtered_results(results: list[dict]) -> pd.DataFrame:
         return frame
     text = st.text_input("キーワードで絞り込み")
     competitions = st.multiselect("競合性", ["低", "中", "高", "不明"], default=["低", "中", "高", "不明"])
-    min_volume, max_volume = st.slider("月間平均検索ボリューム", 0, int(frame["月間平均検索ボリューム"].max()), (0, int(frame["月間平均検索ボリューム"].max())))
+    volume_max = max(0, int(frame["月間平均検索ボリューム"].max()))
+    # Streamlit の slider は min_value と max_value に同じ値を許可しない。
+    # 全件 0 の場合にも上限を 1 にして、スライダー自体は無効化する。
+    slider_max = max(1, volume_max)
+    min_volume, max_volume = st.slider(
+        "月間平均検索ボリューム",
+        0,
+        slider_max,
+        (0, slider_max),
+        disabled=volume_max == 0,
+    )
+    if volume_max == 0:
+        st.caption("月間平均検索ボリュームはすべて 0 のため、ボリュームでの絞り込みはできません。")
     filtered = frame[
         frame["競合性"].isin(competitions)
         & frame["月間平均検索ボリューム"].between(min_volume, max_volume)
