@@ -185,15 +185,16 @@ class GoogleAdsKeywordProvider:
         for item in response.results:
             metrics = item.keyword_metrics
             monthly = [
-                {"month": f"{entry.year}-{self._month_number(entry.month):02d}", "volume": entry.monthly_searches}
+                {"month": f"{entry.year}-{self._month_number(entry.month):02d}", "volume": self._optional_number(entry, "monthly_searches")}
                 for entry in metrics.monthly_search_volumes
             ]
             results.append({
-                "keyword": item.text, "average_monthly_searches": metrics.avg_monthly_searches,
+                "keyword": item.text, "close_variants": list(item.close_variants),
+                "average_monthly_searches": self._optional_number(metrics, "avg_monthly_searches"),
                 "competition": self._competition(metrics.competition),
-                "competition_index": metrics.competition_index,
-                "low_top_of_page_bid": self._micros_to_yen(metrics.low_top_of_page_bid_micros),
-                "high_top_of_page_bid": self._micros_to_yen(metrics.high_top_of_page_bid_micros),
+                "competition_index": self._optional_number(metrics, "competition_index"),
+                "low_top_of_page_bid": self._micros_to_yen(self._optional_number(metrics, "low_top_of_page_bid_micros")),
+                "high_top_of_page_bid": self._micros_to_yen(self._optional_number(metrics, "high_top_of_page_bid_micros")),
                 "monthly_volumes": monthly, "source": "Google Ads API",
             })
         return results
@@ -219,6 +220,11 @@ class GoogleAdsKeywordProvider:
         return list(dict.fromkeys(item.text for item in response))
 
     @staticmethod
+    def _optional_number(message, field: str) -> int | None:
+        # proto-plus scalar access returns 0 even when an optional field is absent.
+        return getattr(message, field) if message._pb.HasField(field) else None
+
+    @staticmethod
     def _month_number(month: object) -> int:
         name = getattr(month, "name", str(month)).upper().rsplit(".", maxsplit=1)[-1]
         if name in MONTH_NAME_TO_NUMBER:
@@ -235,8 +241,8 @@ class GoogleAdsKeywordProvider:
         return {"LOW": "低", "MEDIUM": "中", "HIGH": "高"}.get(name, "不明")
 
     @staticmethod
-    def _micros_to_yen(value: int) -> float | None:
-        return round(value / 1_000_000, 2) if value else None
+    def _micros_to_yen(value: int | None) -> float | None:
+        return round(value / 1_000_000, 2) if value is not None else None
 
 
 def create_provider(settings: Settings) -> KeywordProvider:

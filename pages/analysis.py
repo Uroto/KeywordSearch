@@ -17,7 +17,7 @@ def _standalone_page(render_page):
 @_standalone_page
 def render() -> None:
     st.title("検索数分析")
-    if not st.session_state.get("results"):
+    if "results" not in st.session_state:
         settings = get_settings()
         st.session_state.results = JsonCache(CACHE_FILE).values("metrics", settings.metrics_cache_days)
     results = st.session_state.get("results", [])

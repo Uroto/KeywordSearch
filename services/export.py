@@ -10,6 +10,7 @@ DISPLAY_COLUMNS = {
     "competition": "競合性", "competition_index": "競合指数",
     "low_top_of_page_bid": "入札単価（低・円）", "high_top_of_page_bid": "入札単価（高・円）",
     "source": "取得元",
+    "metric_status": "取得状況", "representative_keyword": "API代表語",
 }
 
 
@@ -17,11 +18,11 @@ def results_frame(results: list[dict]) -> pd.DataFrame:
     frame = pd.DataFrame(results)
     if frame.empty:
         return pd.DataFrame(columns=DISPLAY_COLUMNS.values())
-    return frame.drop(columns=["monthly_volumes"], errors="ignore").rename(columns=DISPLAY_COLUMNS)
+    return frame.drop(columns=["monthly_volumes", "close_variants"], errors="ignore").rename(columns=DISPLAY_COLUMNS)
 
 
 def to_excel_csv(frame: pd.DataFrame) -> bytes:
-    return frame.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
+    return frame.to_csv(index=False, na_rep="不明").encode("utf-8-sig")
 
 
 def keywords_from_csv(content: bytes) -> list[str]:
